@@ -16,7 +16,7 @@ spec:
       endpoint: aibrix-gpu-optimizer.aibrix-system.svc.cluster.local:8080
       path: /metrics/default/mock-llama2-7b
       targetMetric: "vllm:deployment_replicas"
-      targetValue: "1"
+      targetValue: "100"   # the optimizer counts in 1/100 of a GPU
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment

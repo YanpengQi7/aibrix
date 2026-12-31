@@ -1,7 +1,7 @@
 """Take Redis away from a running AIBrix and record what the GPU optimizer and the autoscaler do.
 
 running: Redis is down for 10 minutes while the optimizer runs.
-restart: Redis is down for 3 minutes and the optimizer restarts during that time.
+restart: Redis is down for 7 minutes and the optimizer restarts during that time.
 """
 
 import collections
@@ -79,7 +79,7 @@ say(f"{version} / {scenario}: image {image}, has LoadReadError: {patched}")
 if patched != str(version == "pr"):
     raise SystemExit("wrong code in the image")
 
-# One replica serves 2 requests per second, so 5 requests per second need 3.
+# One replica serves 2 requests per second, so 5 requests per second need 3 (a suggestion of about 250).
 profile = {"gpu": "mock-llama2-7b", "cost": 1.0, "tputs": [[2.0] * 5] * 8, "created": time.time(),
            "indexes": [[4, 8, 16, 32, 64, 128, 256, 512], [128, 256, 512, 1024, 2048]]}
 kubectl(*SYS, "exec", "-i", "deployment/aibrix-redis-master", "--", "redis-cli", "-x", "SET",
@@ -89,13 +89,13 @@ kubectl("wait", "--for=condition=Ready", "pod/client", "--timeout=120s")
 
 say("traffic starts: 5 requests per second")
 # Without traffic the optimizer suggests 0, so the autoscaler starts after the traffic is known.
-watch(180, until=lambda s, spec, ready: s == 3)
+watch(180, until=lambda s, spec, ready: s and 200 < s <= 290)
 kubectl("apply", "-f", __file__.replace("outage.py", "autoscaler.yaml"))
 say("the autoscaler starts")
 watch(270)
 low, codes = watch(30)
 say(f"before the outage: lowest {low}, client {codes}")
-if low["suggestion"] != 3 or low["replicas"] != 3 or not codes.get("200"):
+if not 200 < low["suggestion"] <= 300 or low["replicas"] != 3 or not codes.get("200"):
     raise SystemExit("not steady at 3 replicas before the outage, the test says nothing")
 
 redis(up=False)
@@ -105,7 +105,7 @@ if scenario == "restart":
     kubectl(*SYS, "rollout", "status", OPTIMIZER, "--timeout=120s")
     say("the optimizer restarted")
 cpu, t = cpu_seconds(), time.time()
-outage, codes = watch(600 if scenario == "running" else 150)
+outage, codes = watch(600 if scenario == "running" else 420)
 used = cpu_seconds()
 failed = kubectl(*SYS, "logs", OPTIMIZER, "--since=30s").count("Failed to read from Redis")
 say(f"during the outage: lowest {outage}, client {codes}")
