@@ -1,0 +1,60 @@
+# The autoscaler follows the GPU optimizer. The client sends 5 requests per second through the gateway.
+apiVersion: autoscaling.aibrix.ai/v1alpha1
+kind: PodAutoscaler
+metadata:
+  name: optimizer
+  namespace: default
+  annotations:
+    autoscaling.aibrix.ai/scale-down-cooldown-window: 0s
+spec:
+  scalingStrategy: KPA
+  minReplicas: 0
+  maxReplicas: 6
+  metricsSources:
+    - metricSourceType: external
+      protocolType: http
+      endpoint: aibrix-gpu-optimizer.aibrix-system.svc.cluster.local:8080
+      path: /metrics/default/mock-llama2-7b
+      targetMetric: "vllm:deployment_replicas"
+      targetValue: "1"
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mock-llama2-7b
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: client
+      image: aibrix/vllm-mock:nightly
+      command: ["python3", "-u", "-c"]
+      args:
+        - |
+          import collections, json, threading, time, urllib.error, urllib.request
+          URL = "http://envoy-aibrix-system-aibrix-eg-903790dc.envoy-gateway-system/v1/chat/completions"
+          BODY = json.dumps({"model": "llama2-7b", "max_tokens": 128, "messages": [
+              {"role": "user", "content": "one two three four five six seven eight " * 8}]}).encode()
+          seen = collections.Counter()
+          def send():
+              request = urllib.request.Request(URL, BODY, {
+                  "Content-Type": "application/json", "Authorization": "Bearer test-key-1234567890"})
+              try:
+                  code = urllib.request.urlopen(request, timeout=20).status
+              except urllib.error.HTTPError as e:
+                  code = e.code
+              except Exception as e:
+                  code = type(e).__name__
+              seen[str(code)] += 1
+          n = 0
+          while True:
+              threading.Thread(target=send, daemon=True).start()
+              time.sleep(0.2)
+              n += 1
+              if n % 25 == 0:
+                  now, seen = seen, collections.Counter()
+                  print(json.dumps(now), flush=True)

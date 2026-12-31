@@ -1,0 +1,79 @@
+# Temporary test for vllm-project/aibrix#4146. Not part of the pull request.
+name: Redis outage on kind
+
+on:
+  push:
+    branches: ["test/redis-outage-kind"]
+
+permissions:
+  contents: read
+
+jobs:
+  outage:
+    name: ${{ matrix.version }} / ${{ matrix.scenario }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [main, pr]
+        scenario: [running, restart]
+        include:
+          - version: main
+            sha: f8a3c937b7e9b9ff378eecff8729b2228f51ac55
+          - version: pr
+            sha: 57c3ea49843b4639116ba317a9751e02b0ba80bc
+    env:
+      KIND_NODE_IMAGE: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: test
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.sha }}
+          path: src
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /usr/local/julia*
+      - uses: docker/setup-buildx-action@v4
+      - name: Build images from ${{ matrix.sha }}
+        working-directory: src
+        run: docker buildx bake -f hack/ci/docker-bake.hcl --set '*.cache-from=' --load default
+      - name: Create the cluster
+        working-directory: src
+        run: |
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          sudo install kind /usr/local/bin/kind && rm kind
+          kind create cluster --name outage --image "$KIND_NODE_IMAGE" --config hack/ci/kind-config-installation.yaml
+          workers=$(kind get nodes --name outage | grep -v -- '-control-plane$' | paste -sd, -)
+          kind load docker-image --name outage --nodes "$workers" \
+            aibrix/{controller-manager,gateway-plugins,metadata-service,runtime,vllm-mock}:nightly
+      - name: Deploy AIBrix and the mock model
+        working-directory: src
+        run: |
+          kubectl apply -k config/dependency --server-side
+          kubectl apply -k config/crd --server-side
+          kubectl apply -k config/default
+          kubectl -n aibrix-system set env deployment/aibrix-gateway-plugins AIBRIX_GPU_OPTIMIZER_TRACING_FLAG=true
+          kubectl apply -f ../test/hack/redis-outage/redis-pvc.yaml
+          kubectl -n aibrix-system patch deployment aibrix-redis-master --patch-file ../test/hack/redis-outage/redis-patch.yaml
+          kubectl kustomize development/app/config/mock |
+            yq 'select(.metadata.name == "mock-llama2-7b" or .metadata.name == "llama2-7b" or .metadata.name == "mocked-app*")' > model.yaml
+          kubectl apply -f model.yaml
+          kubectl -n envoy-gateway-system wait --for=create deployment/envoy-aibrix-system-aibrix-eg-903790dc --timeout=300s
+          kubectl get deployments -A --no-headers -o custom-columns=A:.metadata.namespace,B:.metadata.name |
+            while read -r ns name; do kubectl -n "$ns" rollout status "deployment/$name" --timeout=600s; done
+      - name: Run the outage
+        run: python3 test/hack/redis-outage/outage.py ${{ matrix.version }} ${{ matrix.scenario }} | tee result.txt
+      - name: Diagnose
+        if: always()
+        run: |
+          kubectl get pods -A
+          kubectl get podautoscaler -A -o yaml | tail -60
+          kubectl -n aibrix-system logs deployment/aibrix-gpu-optimizer --tail=60
+          kubectl -n aibrix-system logs deployment/aibrix-gateway-plugins --tail=30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: result-${{ matrix.version }}-${{ matrix.scenario }}
+          path: result.txt

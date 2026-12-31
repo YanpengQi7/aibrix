@@ -1,0 +1,17 @@
+# Keep the data over the outage, so that only the connection is lost.
+spec:
+  strategy:
+    $retainKeys: [type]
+    type: Recreate
+  template:
+    spec:
+      containers:
+        - name: master
+          args: ["redis-server", "--appendonly", "yes"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: redis-data
