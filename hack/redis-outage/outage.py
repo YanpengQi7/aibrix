@@ -84,11 +84,15 @@ profile = {"gpu": "mock-llama2-7b", "cost": 1.0, "tputs": [[2.0] * 5] * 8, "crea
            "indexes": [[4, 8, 16, 32, 64, 128, 256, 512], [128, 256, 512, 1024, 2048]]}
 kubectl(*SYS, "exec", "-i", "deployment/aibrix-redis-master", "--", "redis-cli", "-x", "SET",
         "aibrix:profile_llama2-7b_mock-llama2-7b", stdin=json.dumps(profile))
-kubectl("apply", "-f", __file__.replace("outage.py", "model.yaml"))
+kubectl("apply", "-f", __file__.replace("outage.py", "client.yaml"))
 kubectl("wait", "--for=condition=Ready", "pod/client", "--timeout=120s")
 
 say("traffic starts: 5 requests per second")
-watch(300)
+# Without traffic the optimizer suggests 0, so the autoscaler starts after the traffic is known.
+watch(180, until=lambda s, spec, ready: s == 3)
+kubectl("apply", "-f", __file__.replace("outage.py", "autoscaler.yaml"))
+say("the autoscaler starts")
+watch(270)
 low, codes = watch(30)
 say(f"before the outage: lowest {low}, client {codes}")
 if low["suggestion"] != 3 or low["replicas"] != 3 or not codes.get("200"):

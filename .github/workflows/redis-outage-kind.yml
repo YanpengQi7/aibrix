@@ -64,6 +64,7 @@ jobs:
           kubectl get deployments -A --no-headers -o custom-columns=A:.metadata.namespace,B:.metadata.name |
             while read -r ns name; do kubectl -n "$ns" rollout status "deployment/$name" --timeout=600s; done
       - name: Run the outage
+        shell: bash   # with pipefail
         run: python3 test/hack/redis-outage/outage.py ${{ matrix.version }} ${{ matrix.scenario }} | tee result.txt
       - name: Diagnose
         if: always()
